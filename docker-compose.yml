@@ -1,0 +1,54 @@
+name: still-cloud-self-hosted
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: still-cloud-self-hosted:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${STILL_BIND_HOST:-127.0.0.1}:${STILL_PORT:-8080}:8080"
+    environment:
+      STILL_CLOUD_MODE: self_hosted
+      DATABASE_HOST: db
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: still
+      DATABASE_USER: still
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      STILL_JWT_SECRET: ${STILL_JWT_SECRET:-}
+      STILL_ALLOW_REGISTRATION: ${STILL_ALLOW_REGISTRATION:-true}
+      STILL_REGISTRATION_INVITE_CODE: ${STILL_REGISTRATION_INVITE_CODE:-}
+      STILL_MAX_USER_BLOB_QUOTA_MB: ${STILL_MAX_USER_BLOB_QUOTA_MB:-4096}
+      STILL_CLOUD_BLOB_DIR: /var/lib/still-cloud/blobs
+      RUST_LOG: ${RUST_LOG:-still_cloud=info,tower_http=info}
+    volumes:
+      - still_blobs:/var/lib/still-cloud/blobs
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: still
+      POSTGRES_USER: still
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U still -d still"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - still_postgres:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  still_postgres:
+  still_blobs:

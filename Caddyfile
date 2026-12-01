@@ -1,0 +1,11 @@
+# Optional host-installed Caddy. Point your domain here and replace this name.
+# Keep STILL_BIND_HOST=127.0.0.1; adjust the upstream if STILL_PORT is changed.
+still.example.com {
+    encode zstd gzip
+    header {
+        Cache-Control "no-store"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+    }
+    reverse_proxy 127.0.0.1:8080
+}
