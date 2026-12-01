@@ -314,3 +314,52 @@ async fn purge_user_blobs_removes_only_target_user_and_blocks_traversal() {
     assert!(!dir_b.exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn config_parses_social_providers_and_latest_release_file() {
+    let env = HashMap::from([
+        ("STILL_CLOUD_MODE", "hosted".to_owned()),
+        ("DATABASE_PASSWORD", "dbpass".to_owned()),
+        (
+            "OIDC_ISSUER",
+            "https://id.numolen.com/realms/still".to_owned(),
+        ),
+        ("OIDC_AUDIENCE", "still-api".to_owned()),
+        (
+            "OIDC_JWKS_URL",
+            "https://id.numolen.com/realms/still/protocol/openid-connect/certs".to_owned(),
+        ),
+        (
+            "STILL_SOCIAL_PROVIDERS",
+            " Google, apple, google , github , ".to_owned(),
+        ),
+        (
+            "STILL_LATEST_RELEASE_FILE",
+            "/etc/still/latest-release.json".to_owned(),
+        ),
+    ]);
+    let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+    assert_eq!(config.social_providers, vec!["google", "apple", "github"]);
+    assert_eq!(
+        config.latest_release_file.as_deref(),
+        Some(std::path::Path::new("/etc/still/latest-release.json"))
+    );
+
+    let manifest_json = json!({
+        "version": "0.1.0",
+        "tag": "v0.1.0",
+        "publishedAt": "2026-12-01T12:00:00Z",
+        "notesUrl": "https://still.numolen.com/en/download/",
+        "platforms": {
+            "windows": {
+                "url": "https://still.numolen.com/releases/Still-0.1.0-windows-x64-portable.zip",
+                "sha256": "abc123",
+                "packageType": "zip"
+            }
+        }
+    });
+    let parsed: crate::routes::LatestReleaseManifest =
+        serde_json::from_value(manifest_json).unwrap();
+    assert_eq!(parsed.version, "0.1.0");
+    assert_eq!(parsed.platforms["windows"].package_type.as_deref(), Some("zip"));
+}

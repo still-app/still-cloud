@@ -26,6 +26,7 @@ mod routes;
 mod state;
 mod storage;
 mod sync;
+mod unsplash;
 mod wallpaper_sync;
 mod wallpaper_sync_blobs;
 mod wallpaper_sync_groups;
@@ -97,6 +98,12 @@ async fn main() -> Result<()> {
         .transpose()
         .context("initialize Cloudflare R2 storage")?
         .map(Arc::new);
+    let unsplash = config
+        .unsplash_access_key
+        .map(unsplash::UnsplashRelay::new)
+        .transpose()
+        .context("initialize Unsplash relay")?
+        .map(Arc::new);
     let maintenance_db = db.clone();
     let maintenance_blob_dir = config.blob_dir.clone();
     let maintenance_r2 = r2.clone();
@@ -142,6 +149,9 @@ async fn main() -> Result<()> {
         max_user_blob_quota_bytes: config.max_user_blob_quota_bytes,
         blob_ttl_hours: config.blob_ttl_hours,
         r2,
+        unsplash,
+        social_providers: config.social_providers,
+        latest_release_file: config.latest_release_file,
         sync_events: Arc::new(SyncEventHub::default()),
         state_sync_events: Arc::new(SyncEventHub::default()),
         trust_proxy: config.trust_proxy,
@@ -225,6 +235,29 @@ fn build_router(state: AppState) -> Router {
         .route("/healthz", get(routes::health))
         .route("/readyz", get(routes::ready))
         .route("/v1/server-info", get(routes::server_info))
+        .route("/v1/public/releases/latest", get(routes::latest_release))
+        .route("/v1/public/unsplash/photos", get(unsplash::list_photos))
+        .route(
+            "/v1/public/unsplash/photos/random",
+            get(unsplash::random_photos),
+        )
+        .route(
+            "/v1/public/unsplash/search/photos",
+            get(unsplash::search_photos),
+        )
+        .route(
+            "/v1/public/unsplash/topics/{slug}/photos",
+            get(unsplash::topic_photos),
+        )
+        .route(
+            "/v1/public/unsplash/users/{username}/photos",
+            get(unsplash::user_photos),
+        )
+        .route(
+            "/v1/public/unsplash/collections/{id}/photos",
+            get(unsplash::collection_photos),
+        )
+        .route("/v1/public/unsplash/download", get(unsplash::track_download))
         .route("/webhooks/paddle", post(billing::webhook))
         .route("/webhooks/creem", post(billing_creem::webhook))
         .route("/billing/checkout", get(billing::checkout_page));

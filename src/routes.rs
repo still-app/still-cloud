@@ -1,7 +1,8 @@
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header::CACHE_CONTROL},
+    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -55,8 +56,58 @@ pub(crate) struct ServerInfoResponse {
     invite_code_required: bool,
     billing_enabled: bool,
     oidc: Option<OidcServerInfo>,
+    #[serde(default)]
+    social_providers: Vec<String>,
     sync_entities: &'static [&'static str],
     limits: ServerLimitsInfo,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReleasePlatformAsset {
+    pub(crate) url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) package_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LatestReleaseManifest {
+    pub(crate) version: String,
+    pub(crate) tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) published_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) notes_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) release_url: Option<String>,
+    #[serde(default)]
+    pub(crate) platforms: std::collections::BTreeMap<String, ReleasePlatformAsset>,
+}
+
+pub(crate) async fn latest_release(
+    State(state): State<AppState>,
+) -> Result<Response, ApiError> {
+    let Some(path) = state.latest_release_file.as_ref() else {
+        return Err(ApiError::NotFound);
+    };
+    let raw = match tokio::fs::read_to_string(path).await {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError::NotFound);
+        }
+        Err(error) => {
+            return Err(ApiError::Internal(format!(
+                "failed to read latest release manifest: {error}"
+            )));
+        }
+    };
+    let manifest: LatestReleaseManifest = serde_json::from_str(&raw).map_err(|error| {
+        ApiError::Internal(format!("invalid latest release manifest JSON: {error}"))
+    })?;
+    Ok(([(CACHE_CONTROL, "public, max-age=300")], Json(manifest)).into_response())
 }
 
 pub(crate) async fn server_info(State(state): State<AppState>) -> Json<ServerInfoResponse> {
@@ -77,6 +128,7 @@ pub(crate) async fn server_info(State(state): State<AppState>) -> Json<ServerInf
         invite_code_required: local.is_some_and(|auth| auth.invite_code_required()),
         billing_enabled: state.paddle.is_some() || state.creem.is_some(),
         oidc,
+        social_providers: state.social_providers.clone(),
         sync_entities: SYNC_ENTITIES,
         limits: ServerLimitsInfo {
             max_blob_bytes: wallpaper_sync::MAX_BLOB_BYTES,

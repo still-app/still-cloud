@@ -25,6 +25,7 @@ pub(crate) enum ApiError {
     QuotaExceeded(String),
     TooManyRequests,
     ServiceUnavailable,
+    UpstreamUnavailable,
     BillingUnavailable,
     BillingAccountInUse,
     Database(SqlxError),
@@ -103,6 +104,12 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "identity_unavailable",
                 "identity validation is temporarily unavailable".to_owned(),
+            ),
+            Self::UpstreamUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "upstream_unavailable",
+                "upstream photography relay is not configured or temporarily unavailable"
+                    .to_owned(),
             ),
             Self::BillingUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
