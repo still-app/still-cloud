@@ -2,7 +2,7 @@
 
 **Self-hostable sync server for Still Desktop.**
 
-English · [简体中文](README.zh-CN.md) · [License (AGPL-3.0-only)](LICENSE)
+English · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [License (AGPL-3.0-only)](LICENSE)
 
 <p align="center">
   <picture>
@@ -41,7 +41,7 @@ curl --fail http://127.0.0.1:8080/v1/server-info
 By default, the container binds only to `127.0.0.1:8080`.
 
 - **Private LAN / Tailscale**: Set `STILL_BIND_HOST` to your private interface (or `0.0.0.0`) and allow private-network HTTP in Still Desktop.
-- **Public Internet**: Terminate TLS with a reverse proxy. A minimal [Caddyfile](Caddyfile) is included — replace `still.example.com` with your domain and run `caddy run --config Caddyfile`.
+- **Public Internet**: Terminate TLS with a reverse proxy. A minimal [Caddyfile](Caddyfile) is included; replace `still.example.com` with your domain and run `caddy run --config Caddyfile`.
 
 ## Configuration
 
@@ -71,7 +71,7 @@ Edit `.env` and apply changes with `docker compose up -d`:
 Data persists in the `still_postgres` and `still_blobs` Docker named volumes.
 
 - Before upgrading, stop API writes and back up both volumes (`docker compose exec -T db pg_dump -U still -Fc still > still-backup.dump`, plus `still_blobs/.jwt-secret`).
-- Never run `docker compose down -v` during upgrades — that deletes persistent volumes.
+- Never run `docker compose down -v` during upgrades; that deletes persistent volumes.
 - Update source files and run `docker compose up -d --build`. Database migrations run automatically on startup.
 
 ## Building from Source

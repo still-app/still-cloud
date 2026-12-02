@@ -2,7 +2,7 @@
 
 **面向 Still 桌面端的独立自托管同步服务端。**
 
-[English](README.md) · 简体中文 · [开源许可（AGPL-3.0-only）](LICENSE)
+[English](README.md) · 简体中文 · [Changelog](CHANGELOG.md) · [开源许可（AGPL-3.0-only）](LICENSE)
 
 <p align="center">
   <picture>

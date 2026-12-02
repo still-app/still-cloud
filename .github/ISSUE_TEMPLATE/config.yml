@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/still-app/still-cloud/security/advisories/new
+    about: Report security vulnerabilities privately instead of opening a public issue.
+  - name: Self-Hosting Guide
+    url: https://still.numolen.com/docs/sync/self-hosting/
+    about: Docker Compose setup, environment variables, HTTPS reverse proxy, and backups.
+  - name: Still Desktop Issues
+    url: https://github.com/still-app/still/issues
+    about: Bugs or feature requests for the Still Desktop app.

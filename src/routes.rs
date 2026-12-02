@@ -87,9 +87,7 @@ pub(crate) struct LatestReleaseManifest {
     pub(crate) platforms: std::collections::BTreeMap<String, ReleasePlatformAsset>,
 }
 
-pub(crate) async fn latest_release(
-    State(state): State<AppState>,
-) -> Result<Response, ApiError> {
+pub(crate) async fn latest_release(State(state): State<AppState>) -> Result<Response, ApiError> {
     let Some(path) = state.latest_release_file.as_ref() else {
         return Err(ApiError::NotFound);
     };

@@ -361,5 +361,8 @@ fn config_parses_social_providers_and_latest_release_file() {
     let parsed: crate::routes::LatestReleaseManifest =
         serde_json::from_value(manifest_json).unwrap();
     assert_eq!(parsed.version, "0.1.0");
-    assert_eq!(parsed.platforms["windows"].package_type.as_deref(), Some("zip"));
+    assert_eq!(
+        parsed.platforms["windows"].package_type.as_deref(),
+        Some("zip")
+    );
 }

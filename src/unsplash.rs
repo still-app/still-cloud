@@ -285,7 +285,10 @@ fn check_rate_limit(
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<(), ApiError> {
     let ip = local_auth::client_ip_key(headers, connect, state.trust_proxy);
-    if !state.api_rate_limiter.allow(&format!("unsplash:{ip}"), false) {
+    if !state
+        .api_rate_limiter
+        .allow(&format!("unsplash:{ip}"), false)
+    {
         return Err(ApiError::TooManyRequests);
     }
     Ok(())
@@ -442,7 +445,11 @@ pub(crate) async fn topic_photos(
         params.push(("orientation".into(), orientation.into()));
     }
     let (body, cache) = relay(&state)?
-        .fetch_cached(&format!("/topics/{slug}/photos"), &params, TOPIC_AND_FEED_TTL)
+        .fetch_cached(
+            &format!("/topics/{slug}/photos"),
+            &params,
+            TOPIC_AND_FEED_TTL,
+        )
         .await?;
     Ok(json_response(body, cache, 900))
 }
@@ -555,7 +562,10 @@ pub(crate) async fn random_photos(
         }
         params.push(("query".into(), query.to_owned()));
     } else if let Some(user) = q.username.as_deref().filter(|s| !s.trim().is_empty()) {
-        params.push(("username".into(), validate_identifier("username", user, 64)?));
+        params.push((
+            "username".into(),
+            validate_identifier("username", user, 64)?,
+        ));
     } else if let Some(col) = q.collections.as_deref().filter(|s| !s.trim().is_empty()) {
         params.push((
             "collections".into(),
@@ -607,11 +617,9 @@ mod tests {
 
     #[test]
     fn cache_serves_fresh_and_deduplicates_downloads() {
-        let relay = UnsplashRelay::with_upstream_base(
-            "test-key".into(),
-            "http://127.0.0.1:9".into(),
-        )
-        .unwrap();
+        let relay =
+            UnsplashRelay::with_upstream_base("test-key".into(), "http://127.0.0.1:9".into())
+                .unwrap();
         let now = Instant::now();
         let body: Arc<[u8]> = Arc::from(b"[{\"id\":\"abc\"}]".as_slice());
         relay.write_cache(
@@ -627,6 +635,9 @@ mod tests {
 
         assert!(relay.should_report_download("photo123", now));
         assert!(!relay.should_report_download("photo123", now + Duration::from_secs(60)));
-        assert!(relay.should_report_download("photo123", now + DOWNLOAD_DEDUP_TTL + Duration::from_secs(1)));
+        assert!(relay.should_report_download(
+            "photo123",
+            now + DOWNLOAD_DEDUP_TTL + Duration::from_secs(1)
+        ));
     }
 }

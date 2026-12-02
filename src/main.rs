@@ -257,7 +257,10 @@ fn build_router(state: AppState) -> Router {
             "/v1/public/unsplash/collections/{id}/photos",
             get(unsplash::collection_photos),
         )
-        .route("/v1/public/unsplash/download", get(unsplash::track_download))
+        .route(
+            "/v1/public/unsplash/download",
+            get(unsplash::track_download),
+        )
         .route("/webhooks/paddle", post(billing::webhook))
         .route("/webhooks/creem", post(billing_creem::webhook))
         .route("/billing/checkout", get(billing::checkout_page));

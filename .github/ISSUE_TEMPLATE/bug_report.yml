@@ -1,0 +1,23 @@
+name: Bug Report
+description: Report a bug in Still Cloud Docker deployment, authentication, migrations, or sync API
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the issue and expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: deployment
+    attributes:
+      label: Deployment Method & Version
+      placeholder: "e.g. Docker Compose v0.1.0 on Ubuntu 24.04 + Caddy"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Config Excerpt (redact passwords and secrets)
+      render: shell
