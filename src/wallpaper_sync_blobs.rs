@@ -437,13 +437,41 @@ pub(crate) async fn presign_download_blob(
     }))
 }
 
-async fn evict_blobs_for_quota(
+pub(crate) fn extract_payload_blob_shas(payload: &serde_json::Value) -> HashSet<String> {
+    let mut shas = HashSet::new();
+    if let Some(items) = payload.get("items").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(sha) = item.get("sha256").and_then(|v| v.as_str())
+                && sha.len() == 64
+            {
+                shas.insert(sha.to_ascii_lowercase());
+            }
+            if let Some(csha) = item
+                .get("e2ee")
+                .and_then(|e| e.get("cipherSha256"))
+                .and_then(|v| v.as_str())
+                && csha.len() == 64
+            {
+                shas.insert(csha.to_ascii_lowercase());
+            }
+        }
+    }
+    shas
+}
+
+pub(crate) async fn evict_blobs_for_quota(
     tx: &mut sqlx_core::transaction::Transaction<'_, Postgres>,
     user_id: &str,
     incoming_sha: &str,
     incoming_bytes: i64,
     quota_bytes: i64,
 ) -> Result<Vec<(String, String)>, ApiError> {
+    if incoming_bytes > quota_bytes {
+        return Err(ApiError::QuotaExceeded(format!(
+            "user wallpaper sync blob quota of {quota_bytes} bytes exceeded"
+        )));
+    }
+
     // First remove already-expired blobs for this user so they never count against quota.
     let expired_rows = query(
         "DELETE FROM wallpaper_sync_blobs \
@@ -473,20 +501,23 @@ async fn evict_blobs_for_quota(
         return Ok(evicted);
     }
 
+    // Rolling pool eviction: evict oldest unreferenced blobs first, and if
+    // the rolling pool is still over quota (e.g. an offline peer left older
+    // events un-acked), fall back to oldest blobs FIFO so sync never deadlocks.
     let candidates = query(
-        "SELECT b.sha256, b.byte_size, b.storage_backend \
+        "SELECT b.sha256, b.byte_size, b.storage_backend, \
+                EXISTS ( \
+                  SELECT 1 \
+                  FROM wallpaper_sync_events e, \
+                       jsonb_array_elements(COALESCE(e.payload->'items', '[]'::jsonb)) AS item \
+                  WHERE e.user_id = $1 \
+                    AND e.expires_at > now() \
+                    AND (lower(item->>'sha256') = b.sha256 \
+                         OR lower(item->'e2ee'->>'cipherSha256') = b.sha256) \
+                ) AS is_referenced \
          FROM wallpaper_sync_blobs b \
          WHERE b.user_id = $1 AND b.sha256 <> $2 \
-           AND NOT EXISTS ( \
-             SELECT 1 \
-             FROM wallpaper_sync_events e, \
-                  jsonb_array_elements(COALESCE(e.payload->'items', '[]'::jsonb)) AS item \
-             WHERE e.user_id = $1 \
-               AND e.expires_at > now() \
-               AND (lower(item->>'sha256') = b.sha256 \
-                    OR lower(item->'e2ee'->>'cipherSha256') = b.sha256) \
-           ) \
-         ORDER BY b.created_at ASC, b.sha256 ASC",
+         ORDER BY is_referenced ASC, b.created_at ASC, b.sha256 ASC",
     )
     .bind(user_id)
     .bind(incoming_sha)
@@ -525,7 +556,7 @@ async fn evict_blobs_for_quota(
     Ok(evicted)
 }
 
-async fn remove_evicted_blobs(
+pub(crate) async fn remove_evicted_blobs(
     blob_dir: &Path,
     r2: Option<&R2Storage>,
     user_id: &str,
@@ -607,24 +638,7 @@ pub(crate) async fn burn_delivered_event_blobs(
     let target_group_ids: serde_json::Value = event_row.get("target_group_ids");
     let payload: serde_json::Value = event_row.get("payload");
 
-    let mut shas = HashSet::new();
-    if let Some(items) = payload.get("items").and_then(|v| v.as_array()) {
-        for item in items {
-            if let Some(sha) = item.get("sha256").and_then(|v| v.as_str())
-                && sha.len() == 64
-            {
-                shas.insert(sha.to_ascii_lowercase());
-            }
-            if let Some(csha) = item
-                .get("e2ee")
-                .and_then(|e| e.get("cipherSha256"))
-                .and_then(|v| v.as_str())
-                && csha.len() == 64
-            {
-                shas.insert(csha.to_ascii_lowercase());
-            }
-        }
-    }
+    let shas = extract_payload_blob_shas(&payload);
     if shas.is_empty() {
         return Ok(0);
     }
@@ -728,6 +742,12 @@ pub(crate) async fn upload_blob(
         .and_then(|value| value.trim().parse::<i64>().ok())
         && content_length > state.max_user_blob_quota_bytes
     {
+        // Drain bounded authenticated bodies up to MAX_BLOB_BYTES in memory so
+        // HTTP/1.1 clients receive the 413 JSON response cleanly instead of a
+        // mid-write TCP RST / Broken pipe while streaming the payload.
+        if content_length <= MAX_BLOB_BYTES as i64 {
+            drain_body(body, MAX_BLOB_BYTES).await;
+        }
         return Err(ApiError::QuotaExceeded(format!(
             "user wallpaper sync blob quota of {} bytes exceeded",
             state.max_user_blob_quota_bytes
@@ -771,64 +791,14 @@ pub(crate) async fn upload_blob(
         ));
     }
 
-    let used_bytes = query_scalar::<Postgres, i64>(
-        "SELECT COALESCE(SUM(byte_size), 0)::BIGINT \
-         FROM wallpaper_sync_blobs WHERE user_id = $1 AND sha256 <> $2",
+    let evicted = evict_blobs_for_quota(
+        &mut tx,
+        &user.id,
+        &sha256,
+        byte_size,
+        state.max_user_blob_quota_bytes,
     )
-    .bind(&user.id)
-    .bind(&sha256)
-    .fetch_one(&mut *tx)
     .await?;
-
-    let mut evicted_shas = Vec::new();
-    if used_bytes.saturating_add(byte_size) > state.max_user_blob_quota_bytes {
-        let candidates = query(
-            "SELECT b.sha256, b.byte_size \
-             FROM wallpaper_sync_blobs b \
-             WHERE b.user_id = $1 AND b.sha256 <> $2 \
-               AND NOT EXISTS ( \
-                 SELECT 1 \
-                 FROM wallpaper_sync_events e, \
-                      jsonb_array_elements(COALESCE(e.payload->'items', '[]'::jsonb)) AS item \
-                 WHERE e.user_id = $1 \
-                   AND e.expires_at > now() \
-                   AND lower(item->>'sha256') = b.sha256 \
-               ) \
-             ORDER BY b.created_at ASC, b.sha256 ASC",
-        )
-        .bind(&user.id)
-        .bind(&sha256)
-        .fetch_all(&mut *tx)
-        .await?;
-        let candidate_pairs: Vec<(String, i64)> = candidates
-            .into_iter()
-            .map(|row| {
-                (
-                    row.get::<String, _>("sha256"),
-                    row.get::<i64, _>("byte_size"),
-                )
-            })
-            .collect();
-        let Some(victims) = select_eviction_victims(
-            &candidate_pairs,
-            used_bytes,
-            byte_size,
-            state.max_user_blob_quota_bytes,
-        ) else {
-            return Err(ApiError::QuotaExceeded(format!(
-                "user wallpaper sync blob quota of {} bytes exceeded",
-                state.max_user_blob_quota_bytes
-            )));
-        };
-        if !victims.is_empty() {
-            query("DELETE FROM wallpaper_sync_blobs WHERE user_id = $1 AND sha256 = ANY($2)")
-                .bind(&user.id)
-                .bind(&victims)
-                .execute(&mut *tx)
-                .await?;
-            evicted_shas = victims;
-        }
-    }
 
     let expires_at = blob_expires_at(state.blob_ttl_hours);
     staged.commit(path).await?;
@@ -852,8 +822,8 @@ pub(crate) async fn upload_blob(
     touch_device(&mut tx, &user.id, &device_id).await?;
     tx.commit().await?;
 
-    if !evicted_shas.is_empty() {
-        remove_blob_files(&state.blob_dir, &user.id, &evicted_shas).await;
+    if !evicted.is_empty() {
+        remove_evicted_blobs(&state.blob_dir, state.r2.as_deref(), &user.id, &evicted).await;
     }
 
     Ok((
@@ -1054,6 +1024,18 @@ async fn file_exists(path: PathBuf) -> Result<bool, ApiError> {
     tokio::task::spawn_blocking(move || path.is_file())
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+async fn drain_body(mut body: Body, max_bytes: usize) {
+    let mut total = 0usize;
+    while let Some(Ok(frame)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        if let Some(chunk) = frame.data_ref() {
+            total = total.saturating_add(chunk.len());
+            if total > max_bytes {
+                break;
+            }
+        }
+    }
 }
 
 async fn stage_upload_body(
@@ -1398,5 +1380,27 @@ mod tests {
         assert!(!blob_path(&root, "user-evict", &victim).exists());
         assert!(blob_path(&root, "user-evict", &keeper).is_file());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_payload_blob_shas_collects_plain_and_encrypted_hashes() {
+        let plain = "A".repeat(64);
+        let cipher = "B".repeat(64);
+        let payload = serde_json::json!({
+            "items": [
+                {
+                    "sha256": plain,
+                    "e2ee": { "cipherSha256": cipher }
+                },
+                {
+                    "sha256": "too-short",
+                    "e2ee": { "cipherSha256": "also-invalid" }
+                }
+            ]
+        });
+        let extracted = extract_payload_blob_shas(&payload);
+        assert_eq!(extracted.len(), 2);
+        assert!(extracted.contains(&plain.to_ascii_lowercase()));
+        assert!(extracted.contains(&cipher.to_ascii_lowercase()));
     }
 }

@@ -30,7 +30,6 @@ pub(crate) struct AppState {
     pub(crate) max_user_blob_quota_bytes: i64,
     pub(crate) blob_ttl_hours: i64,
     pub(crate) r2: Option<Arc<crate::r2_storage::R2Storage>>,
-    pub(crate) unsplash: Option<Arc<crate::unsplash::UnsplashRelay>>,
     pub(crate) social_providers: Vec<String>,
     pub(crate) latest_release_file: Option<PathBuf>,
     pub(crate) sync_events: Arc<SyncEventHub>,

@@ -70,7 +70,6 @@ pub(crate) struct Config {
     pub(crate) blob_ttl_hours: i64,
     pub(crate) blob_dir: PathBuf,
     pub(crate) r2: Option<crate::r2_storage::R2Config>,
-    pub(crate) unsplash_access_key: Option<String>,
     pub(crate) social_providers: Vec<String>,
     pub(crate) latest_release_file: Option<PathBuf>,
     pub(crate) trust_proxy: bool,
@@ -154,11 +153,6 @@ impl Config {
         );
 
         let r2 = r2_config(&lookup)?;
-        let unsplash_access_key = secret_or_file(
-            &lookup,
-            "STILL_UNSPLASH_ACCESS_KEY",
-            "STILL_UNSPLASH_ACCESS_KEY_FILE",
-        )?;
         let social_providers = parse_social_providers(lookup("STILL_SOCIAL_PROVIDERS").as_deref());
         let latest_release_file = non_empty(lookup("STILL_LATEST_RELEASE_FILE")).map(PathBuf::from);
 
@@ -180,7 +174,6 @@ impl Config {
             blob_ttl_hours,
             blob_dir,
             r2,
-            unsplash_access_key,
             social_providers,
             latest_release_file,
             trust_proxy,

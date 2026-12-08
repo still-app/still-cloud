@@ -66,6 +66,8 @@ pub(crate) struct ServerInfoResponse {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleasePlatformAsset {
     pub(crate) url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fallback_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,7 +259,7 @@ pub(crate) async fn export_account(
         .fetch_optional(&state.db)
         .await?;
         let device_rows = query(
-            "SELECT device_id, name, platform, client_version, created_at, last_seen_at, revoked_at \
+            "SELECT device_id, name, platform, client_version, created_at, last_seen_at, revoked_at, p2p_metadata \
              FROM devices WHERE user_id = $1 ORDER BY created_at ASC",
         )
         .bind(&user.id)
@@ -336,6 +338,8 @@ pub(crate) struct DeviceInput {
     name: String,
     platform: String,
     client_version: String,
+    #[serde(default)]
+    p2p_metadata: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -348,6 +352,8 @@ pub(crate) struct DeviceResponse {
     created_at: DateTime<Utc>,
     last_seen_at: DateTime<Utc>,
     revoked_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p2p_metadata: Option<Value>,
 }
 
 const MAX_ACTIVE_DEVICES_ENTITLED: i64 = 15;
@@ -379,15 +385,16 @@ pub(crate) async fn upsert_device(
         }
         let updated = query(
             "UPDATE devices \
-             SET name = $3, platform = $4, client_version = $5, last_seen_at = now() \
+             SET name = $3, platform = $4, client_version = $5, p2p_metadata = COALESCE($6, p2p_metadata), last_seen_at = now() \
              WHERE user_id = $1 AND device_id = $2 AND revoked_at IS NULL \
-             RETURNING device_id, name, platform, client_version, created_at, last_seen_at, revoked_at",
+             RETURNING device_id, name, platform, client_version, created_at, last_seen_at, revoked_at, p2p_metadata",
         )
         .bind(&user.id)
         .bind(&device_id)
         .bind(input.name.trim())
         .bind(input.platform.trim())
         .bind(input.client_version.trim())
+        .bind(&input.p2p_metadata)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -425,26 +432,42 @@ pub(crate) async fn upsert_device(
     }
 
     let row = query(
-        "INSERT INTO devices (user_id, device_id, name, platform, client_version) \
-         VALUES ($1, $2, $3, $4, $5) \
-         RETURNING device_id, name, platform, client_version, created_at, last_seen_at, revoked_at",
+        "INSERT INTO devices (user_id, device_id, name, platform, client_version, p2p_metadata) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         RETURNING device_id, name, platform, client_version, created_at, last_seen_at, revoked_at, p2p_metadata",
     )
     .bind(&user.id)
     .bind(&device_id)
     .bind(input.name.trim())
     .bind(input.platform.trim())
     .bind(input.client_version.trim())
+    .bind(&input.p2p_metadata)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Json(device_from_row(&row)))
 }
 
-fn validate_device(device_id: &str, input: &DeviceInput) -> Result<(), ApiError> {
+pub(crate) fn validate_device(device_id: &str, input: &DeviceInput) -> Result<(), ApiError> {
     validate_length("deviceId", device_id, 1, 128)?;
     validate_length("name", input.name.trim(), 1, 128)?;
     validate_length("platform", input.platform.trim(), 1, 32)?;
-    validate_length("clientVersion", input.client_version.trim(), 1, 64)
+    validate_length("clientVersion", input.client_version.trim(), 1, 64)?;
+    if let Some(meta) = &input.p2p_metadata {
+        if !meta.is_object() {
+            return Err(ApiError::BadRequest(
+                "p2pMetadata must be a JSON object".to_owned(),
+            ));
+        }
+        let encoded = serde_json::to_string(meta)
+            .map_err(|_| ApiError::BadRequest("invalid p2pMetadata".to_owned()))?;
+        if encoded.len() > 4096 {
+            return Err(ApiError::BadRequest(
+                "p2pMetadata exceeds 4096 bytes".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn list_devices(
@@ -452,7 +475,7 @@ pub(crate) async fn list_devices(
     Extension(user): Extension<AuthUser>,
 ) -> Result<Json<Vec<DeviceResponse>>, ApiError> {
     let rows = query(
-        "SELECT device_id, name, platform, client_version, created_at, last_seen_at, revoked_at \
+        "SELECT device_id, name, platform, client_version, created_at, last_seen_at, revoked_at, p2p_metadata \
          FROM devices WHERE user_id = $1 ORDER BY last_seen_at DESC",
     )
     .bind(user.id)
@@ -470,6 +493,7 @@ fn device_from_row(row: &PgRow) -> DeviceResponse {
         created_at: row.get("created_at"),
         last_seen_at: row.get("last_seen_at"),
         revoked_at: row.get("revoked_at"),
+        p2p_metadata: row.get("p2p_metadata"),
     }
 }
 

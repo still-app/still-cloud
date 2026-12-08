@@ -163,6 +163,8 @@ pub(crate) async fn publish_event(
         ));
     }
 
+    let target_devices_json = json!(target_devices);
+    let target_groups_json = json!(target_groups);
     let mut tx = state.db.begin().await?;
     // PostgreSQL sequences are allocated before commit. Serialize each user's
     // publications before INSERT allocates a sequence, so a later committed
@@ -181,19 +183,85 @@ pub(crate) async fn publish_event(
     .bind(&device_id)
     .bind(intent)
     .bind(&req.target_mode)
-    .bind(json!(target_devices))
-    .bind(json!(target_groups))
+    .bind(&target_devices_json)
+    .bind(&target_groups_json)
     .bind(req.payload)
     .bind(sent_at)
     .bind(expires_at)
     .fetch_one(&mut *tx)
     .await?;
+
+    let sequence: i64 = row.get("sequence");
+    let mut superseded_evicted: Vec<(String, String)> = Vec::new();
+    if intent == "live_desktop" {
+        // Supersede older unexpired live_desktop events targeting the same scope
+        // so an offline peer never pins stale desktop switch blobs for 7 days.
+        let superseded_rows = query(
+            "UPDATE wallpaper_sync_events \
+             SET expires_at = now() \
+             WHERE user_id = $1 AND intent = 'live_desktop' \
+               AND sequence < $2 AND expires_at > now() \
+               AND target_mode = $3 \
+               AND target_device_ids = $4 \
+               AND target_group_ids = $5 \
+             RETURNING payload",
+        )
+        .bind(&user.id)
+        .bind(sequence)
+        .bind(&req.target_mode)
+        .bind(&target_devices_json)
+        .bind(&target_groups_json)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut candidate_shas = HashSet::new();
+        for superseded in superseded_rows {
+            let payload: Value = superseded.get("payload");
+            candidate_shas
+                .extend(crate::wallpaper_sync_blobs::extract_payload_blob_shas(&payload));
+        }
+        if !candidate_shas.is_empty() {
+            let sha_list: Vec<String> = candidate_shas.into_iter().collect();
+            let deleted_rows = query(
+                "DELETE FROM wallpaper_sync_blobs b \
+                 WHERE b.user_id = $1 \
+                   AND b.sha256 = ANY($2) \
+                   AND NOT EXISTS ( \
+                     SELECT 1 \
+                     FROM wallpaper_sync_events e, \
+                          jsonb_array_elements(COALESCE(e.payload->'items', '[]'::jsonb)) AS item \
+                     WHERE e.user_id = $1 \
+                       AND e.expires_at > now() \
+                       AND (lower(item->>'sha256') = b.sha256 \
+                            OR lower(item->'e2ee'->>'cipherSha256') = b.sha256) \
+                   ) \
+                 RETURNING b.sha256, b.storage_backend",
+            )
+            .bind(&user.id)
+            .bind(&sha_list)
+            .fetch_all(&mut *tx)
+            .await?;
+            superseded_evicted = deleted_rows
+                .into_iter()
+                .map(|r| (r.get("sha256"), r.get("storage_backend")))
+                .collect();
+        }
+    }
+
     touch_device(&mut tx, &user.id, &device_id).await?;
     tx.commit().await?;
+    if !superseded_evicted.is_empty() {
+        crate::wallpaper_sync_blobs::remove_evicted_blobs(
+            &state.blob_dir,
+            state.r2.as_deref(),
+            &user.id,
+            &superseded_evicted,
+        )
+        .await;
+    }
     state.sync_events.notify(&user.id);
 
     Ok(Json(PublishEventResponse {
-        sequence: row.get("sequence"),
+        sequence,
         event_id: row.get("event_id"),
         created_at: row.get("created_at"),
     }))

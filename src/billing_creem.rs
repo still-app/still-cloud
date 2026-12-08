@@ -663,7 +663,6 @@ mod tests {
             max_user_blob_quota_bytes: 0,
             blob_ttl_hours: 72,
             r2: None,
-            unsplash: None,
             social_providers: Vec::new(),
             latest_release_file: None,
             sync_events: Arc::new(crate::SyncEventHub::default()),

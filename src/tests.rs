@@ -365,4 +365,65 @@ fn config_parses_social_providers_and_latest_release_file() {
         parsed.platforms["windows"].package_type.as_deref(),
         Some("zip")
     );
+    assert!(parsed.platforms["windows"].fallback_urls.is_empty());
+
+    let with_fallback = json!({
+        "version": "0.1.4",
+        "tag": "v0.1.4",
+        "platforms": {
+            "windows": {
+                "url": "https://releases.still.numolen.com/v0.1.4/still-v0.1.4-windows-x64-setup.exe",
+                "fallbackUrls": ["https://github.com/still-app/still/releases/download/v0.1.4/still-v0.1.4-windows-x64-setup.exe"],
+                "sha256": "abc123",
+                "packageType": "installer-exe"
+            }
+        }
+    });
+    let parsed_fb: crate::routes::LatestReleaseManifest =
+        serde_json::from_value(with_fallback).unwrap();
+    assert_eq!(
+        parsed_fb.platforms["windows"].fallback_urls,
+        vec!["https://github.com/still-app/still/releases/download/v0.1.4/still-v0.1.4-windows-x64-setup.exe"]
+    );
+    let roundtrip = serde_json::to_value(&parsed_fb).unwrap();
+    assert_eq!(
+        roundtrip["platforms"]["windows"]["fallbackUrls"][0],
+        "https://github.com/still-app/still/releases/download/v0.1.4/still-v0.1.4-windows-x64-setup.exe"
+    );
+}
+
+#[test]
+fn device_p2p_metadata_validation_accepts_object_and_rejects_oversized_or_non_object() {
+    let valid: crate::routes::DeviceInput = serde_json::from_value(json!({
+        "name": "MacBook Pro",
+        "platform": "macos",
+        "clientVersion": "0.1.0",
+        "p2pMetadata": {
+            "lanPort": 49152,
+            "hosts": ["192.168.1.42", "fd00::12"],
+            "certSha256": "a".repeat(64)
+        }
+    }))
+    .unwrap();
+    assert!(crate::routes::validate_device("dev-mac-1", &valid).is_ok());
+
+    let non_object: crate::routes::DeviceInput = serde_json::from_value(json!({
+        "name": "MacBook Pro",
+        "platform": "macos",
+        "clientVersion": "0.1.0",
+        "p2pMetadata": ["192.168.1.42"]
+    }))
+    .unwrap();
+    assert!(crate::routes::validate_device("dev-mac-1", &non_object).is_err());
+
+    let oversized: crate::routes::DeviceInput = serde_json::from_value(json!({
+        "name": "MacBook Pro",
+        "platform": "macos",
+        "clientVersion": "0.1.0",
+        "p2pMetadata": {
+            "blob": "x".repeat(4200)
+        }
+    }))
+    .unwrap();
+    assert!(crate::routes::validate_device("dev-mac-1", &oversized).is_err());
 }
