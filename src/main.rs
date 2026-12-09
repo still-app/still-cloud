@@ -57,9 +57,6 @@ async fn main() -> Result<()> {
     storage::run_migrations(&db)
         .await
         .context("run database migrations")?;
-    wallpaper_sync_blobs::ensure_bmp_mime_supported(&db)
-        .await
-        .context("update wallpaper_sync_blobs mime constraint")?;
 
     let local = config.jwt_secret.as_deref().map(|secret| {
         Arc::new(local_auth::LocalAuth::new(
@@ -251,6 +248,10 @@ fn build_router(state: AppState) -> Router {
                 .head(wallpaper_sync::blob_exists)
                 .put(wallpaper_sync::upload_blob),
         )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_authenticated,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

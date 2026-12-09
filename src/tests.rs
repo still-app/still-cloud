@@ -383,7 +383,9 @@ fn config_parses_social_providers_and_latest_release_file() {
         serde_json::from_value(with_fallback).unwrap();
     assert_eq!(
         parsed_fb.platforms["windows"].fallback_urls,
-        vec!["https://github.com/still-app/still/releases/download/v0.1.4/still-v0.1.4-windows-x64-setup.exe"]
+        vec![
+            "https://github.com/still-app/still/releases/download/v0.1.4/still-v0.1.4-windows-x64-setup.exe"
+        ]
     );
     let roundtrip = serde_json::to_value(&parsed_fb).unwrap();
     assert_eq!(

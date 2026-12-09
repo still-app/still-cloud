@@ -32,6 +32,7 @@ const ACCESS_TOKEN_TTL_SECS: i64 = 3600;
 const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
 const AUTH_RATE_LIMIT_MAX_REQUESTS: usize = 15;
 const AUTH_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+const DUMMY_PASSWORD_HASH: &str = "pbkdf2_sha256$600000$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000";
 
 pub(crate) struct LocalAuth {
     encoding_key: EncodingKey,
@@ -280,7 +281,7 @@ pub(crate) async fn login(
 
     let email =
         normalize_and_validate_email(&req.email).map_err(|_| ApiError::InvalidCredentials)?;
-    if req.password.is_empty() || req.password.len() > 128 {
+    if !is_valid_login_password(&req.password) {
         return Err(ApiError::InvalidCredentials);
     }
 
@@ -292,7 +293,11 @@ pub(crate) async fn login(
     .fetch_optional(&state.db)
     .await?;
 
+    let supplied = req.password;
     let Some(row) = row else {
+        let _ =
+            tokio::task::spawn_blocking(move || verify_password(&supplied, DUMMY_PASSWORD_HASH))
+                .await;
         return Err(ApiError::InvalidCredentials);
     };
     let user_id: String = row.get("user_id");
@@ -300,7 +305,6 @@ pub(crate) async fn login(
     let password_hash: String = row.get("password_hash");
     let display_name: Option<String> = row.get("display_name");
 
-    let supplied = req.password;
     let verified = tokio::task::spawn_blocking(move || verify_password(&supplied, &password_hash))
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
@@ -597,6 +601,11 @@ fn normalize_and_validate_email(raw: &str) -> Result<String, ApiError> {
     Ok(email)
 }
 
+fn is_valid_login_password(password: &str) -> bool {
+    let chars = password.chars().count();
+    (1..=128).contains(&chars)
+}
+
 fn validate_password(password: &str) -> Result<(), ApiError> {
     let length = password.chars().count();
     if !(8..=128).contains(&length) {
@@ -667,5 +676,19 @@ impl AuthRateLimiter {
         }
         entries.push(now);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multibyte_passwords_match_character_limit_in_register_and_login() {
+        let cjk_50 = "壁".repeat(50);
+        assert!(cjk_50.len() > 128);
+        assert_eq!(cjk_50.chars().count(), 50);
+        assert!(validate_password(&cjk_50).is_ok());
+        assert!(is_valid_login_password(&cjk_50));
     }
 }

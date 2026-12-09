@@ -80,6 +80,10 @@ pub(crate) async fn upsert_group(
     let device_ids = validate_id_list("deviceIds", &request.device_ids, MAX_TARGET_DEVICES)?;
 
     let mut tx = state.db.begin().await?;
+    query("SELECT id FROM cloud_users WHERE id = $1 FOR UPDATE")
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     let existing = query_scalar::<Postgres, bool>(
         "SELECT EXISTS(SELECT 1 FROM wallpaper_sync_groups WHERE user_id = $1 AND group_id = $2)",
     )

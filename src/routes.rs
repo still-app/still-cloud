@@ -340,6 +340,8 @@ pub(crate) struct DeviceInput {
     client_version: String,
     #[serde(default)]
     p2p_metadata: Option<Value>,
+    #[serde(default)]
+    reactivate: bool,
 }
 
 #[derive(Serialize)]
@@ -379,9 +381,55 @@ pub(crate) async fn upsert_device(
         .fetch_optional(&mut *tx)
         .await?;
 
+    let entitled = query_scalar::<Postgres, bool>(
+        "SELECT EXISTS(SELECT 1 FROM entitlements \
+         WHERE user_id = $1 AND status IN ('active', 'trialing') \
+           AND (valid_until IS NULL OR valid_until > now()) \
+           AND COALESCE((features->>'sync')::boolean, false))",
+    )
+    .bind(&user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let active_limit = if entitled {
+        MAX_ACTIVE_DEVICES_ENTITLED
+    } else {
+        MAX_ACTIVE_DEVICES_FREE
+    };
+
     if let Some(row) = existing {
-        if row.get::<Option<DateTime<Utc>>, _>("revoked_at").is_some() {
-            return Err(ApiError::Forbidden("device was revoked".to_owned()));
+        let is_revoked = row.get::<Option<DateTime<Utc>>, _>("revoked_at").is_some();
+        if is_revoked {
+            if !input.reactivate {
+                return Err(ApiError::Forbidden("device was revoked".to_owned()));
+            }
+            let active = query_scalar::<Postgres, i64>(
+                "SELECT COUNT(*)::BIGINT FROM devices \
+                 WHERE user_id = $1 AND revoked_at IS NULL",
+            )
+            .bind(&user.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if active >= active_limit {
+                return Err(ApiError::DeviceLimitReached(format!(
+                    "device limit reached (max {active_limit} active devices); revoke an unused device first"
+                )));
+            }
+            let updated = query(
+                "UPDATE devices \
+                 SET revoked_at = NULL, name = $3, platform = $4, client_version = $5, p2p_metadata = $6, last_seen_at = now() \
+                 WHERE user_id = $1 AND device_id = $2 \
+                 RETURNING device_id, name, platform, client_version, created_at, last_seen_at, revoked_at, p2p_metadata",
+            )
+            .bind(&user.id)
+            .bind(&device_id)
+            .bind(input.name.trim())
+            .bind(input.platform.trim())
+            .bind(input.client_version.trim())
+            .bind(&input.p2p_metadata)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(Json(device_from_row(&updated)));
         }
         let updated = query(
             "UPDATE devices \
@@ -400,21 +448,6 @@ pub(crate) async fn upsert_device(
         tx.commit().await?;
         return Ok(Json(device_from_row(&updated)));
     }
-
-    let entitled = query_scalar::<Postgres, bool>(
-        "SELECT EXISTS(SELECT 1 FROM entitlements \
-         WHERE user_id = $1 AND status IN ('active', 'trialing') \
-           AND (valid_until IS NULL OR valid_until > now()) \
-           AND COALESCE((features->>'sync')::boolean, false))",
-    )
-    .bind(&user.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let active_limit = if entitled {
-        MAX_ACTIVE_DEVICES_ENTITLED
-    } else {
-        MAX_ACTIVE_DEVICES_FREE
-    };
     let counts = query(
         "SELECT COUNT(*)::BIGINT AS total, \
                 COUNT(*) FILTER (WHERE revoked_at IS NULL)::BIGINT AS active \

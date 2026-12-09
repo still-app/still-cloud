@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use axum::{
@@ -10,7 +14,7 @@ use axum::{
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::Deserialize;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
 use crate::{
@@ -34,6 +38,8 @@ struct ValidatedToken {
     source: TokenSource,
 }
 
+const JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+
 struct OidcValidator {
     issuer: String,
     audience: String,
@@ -41,6 +47,7 @@ struct OidcValidator {
     client_id: String,
     client: reqwest::Client,
     keys: RwLock<HashMap<String, DecodingKey>>,
+    refresh_gate: Mutex<Option<Instant>>,
 }
 
 impl OidcValidator {
@@ -54,6 +61,7 @@ impl OidcValidator {
                 .timeout(Duration::from_secs(10))
                 .build()?,
             keys: RwLock::new(HashMap::new()),
+            refresh_gate: Mutex::new(None),
         };
         value.refresh_keys().await?;
         Ok(value)
@@ -78,9 +86,22 @@ impl OidcValidator {
         if let Some(key) = self.keys.read().await.get(kid).cloned() {
             return Ok(key);
         }
-        self.refresh_keys()
-            .await
-            .map_err(|_| ApiError::ServiceUnavailable)?;
+        {
+            let mut last_refresh = self.refresh_gate.lock().await;
+            if let Some(key) = self.keys.read().await.get(kid).cloned() {
+                return Ok(key);
+            }
+            let now = Instant::now();
+            if last_refresh
+                .is_some_and(|at| now.saturating_duration_since(at) < JWKS_REFRESH_COOLDOWN)
+            {
+                return Err(ApiError::Unauthorized);
+            }
+            *last_refresh = Some(now);
+            self.refresh_keys()
+                .await
+                .map_err(|_| ApiError::ServiceUnavailable)?;
+        }
         self.keys
             .read()
             .await

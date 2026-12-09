@@ -117,20 +117,6 @@ impl Drop for StagedBlob {
     }
 }
 
-pub(crate) async fn ensure_bmp_mime_supported(db: &PgPool) -> anyhow::Result<()> {
-    query(
-        "ALTER TABLE wallpaper_sync_blobs \
-         DROP CONSTRAINT IF EXISTS wallpaper_sync_blobs_mime_type_check, \
-         ADD CONSTRAINT wallpaper_sync_blobs_mime_type_check \
-           CHECK (mime_type IN ( \
-             'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'application/octet-stream' \
-           ))",
-    )
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 pub(crate) async fn blob_exists(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
@@ -619,6 +605,12 @@ pub(crate) async fn burn_delivered_event_blobs(
     user_id: &str,
     event_id: Uuid,
 ) -> Result<u64, ApiError> {
+    let mut tx = state.db.begin().await?;
+    query("SELECT id FROM cloud_users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
     let Some(event_row) = query(
         "SELECT origin_device_id, target_mode, target_device_ids, target_group_ids, payload \
          FROM wallpaper_sync_events \
@@ -626,9 +618,10 @@ pub(crate) async fn burn_delivered_event_blobs(
     )
     .bind(user_id)
     .bind(event_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     else {
+        tx.commit().await?;
         return Ok(0);
     };
 
@@ -640,6 +633,7 @@ pub(crate) async fn burn_delivered_event_blobs(
 
     let shas = extract_payload_blob_shas(&payload);
     if shas.is_empty() {
+        tx.commit().await?;
         return Ok(0);
     }
 
@@ -670,9 +664,10 @@ pub(crate) async fn burn_delivered_event_blobs(
     .bind(&target_device_ids)
     .bind(&target_group_ids)
     .bind(event_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
     if pending_targets > 0 {
+        tx.commit().await?;
         return Ok(0);
     }
 
@@ -697,8 +692,9 @@ pub(crate) async fn burn_delivered_event_blobs(
     .bind(user_id)
     .bind(&sha_list)
     .bind(event_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let burned: Vec<(String, String)> = deleted_rows
         .into_iter()
@@ -768,7 +764,9 @@ pub(crate) async fn upload_blob(
         .await?;
 
     let existing = query(
-        "SELECT mime_type, byte_size FROM wallpaper_sync_blobs WHERE user_id = $1 AND sha256 = $2",
+        "SELECT mime_type, byte_size, storage_backend FROM wallpaper_sync_blobs \
+         WHERE user_id = $1 AND sha256 = $2 \
+           AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(&user.id)
     .bind(&sha256)
@@ -776,9 +774,17 @@ pub(crate) async fn upload_blob(
     .await?;
 
     if let Some(row) = existing
+        && row.get::<String, _>("storage_backend") == "local"
         && file_exists(path.clone()).await?
     {
         drop(staged);
+        let refreshed_expiry = blob_expires_at(state.blob_ttl_hours);
+        query("UPDATE wallpaper_sync_blobs SET expires_at = $3 WHERE user_id = $1 AND sha256 = $2")
+            .bind(&user.id)
+            .bind(&sha256)
+            .bind(refreshed_expiry)
+            .execute(&mut *tx)
+            .await?;
         touch_device(&mut tx, &user.id, &device_id).await?;
         tx.commit().await?;
         return Ok((
@@ -801,26 +807,34 @@ pub(crate) async fn upload_blob(
     .await?;
 
     let expires_at = blob_expires_at(state.blob_ttl_hours);
-    staged.commit(path).await?;
-    query(
-        "INSERT INTO wallpaper_sync_blobs \
-         (user_id, sha256, mime_type, byte_size, expires_at, storage_backend) \
-         VALUES ($1, $2, $3, $4, $5, 'local') \
-         ON CONFLICT (user_id, sha256) DO UPDATE \
-           SET mime_type = EXCLUDED.mime_type, \
-               byte_size = EXCLUDED.byte_size, \
-               expires_at = EXCLUDED.expires_at, \
-               storage_backend = 'local'",
-    )
-    .bind(&user.id)
-    .bind(&sha256)
-    .bind(mime_type)
-    .bind(byte_size)
-    .bind(expires_at)
-    .execute(&mut *tx)
-    .await?;
-    touch_device(&mut tx, &user.id, &device_id).await?;
-    tx.commit().await?;
+    staged.commit(path.clone()).await?;
+    let db_result: Result<(), ApiError> = async {
+        query(
+            "INSERT INTO wallpaper_sync_blobs \
+             (user_id, sha256, mime_type, byte_size, expires_at, storage_backend) \
+             VALUES ($1, $2, $3, $4, $5, 'local') \
+             ON CONFLICT (user_id, sha256) DO UPDATE \
+               SET mime_type = EXCLUDED.mime_type, \
+                   byte_size = EXCLUDED.byte_size, \
+                   expires_at = EXCLUDED.expires_at, \
+                   storage_backend = 'local'",
+        )
+        .bind(&user.id)
+        .bind(&sha256)
+        .bind(mime_type)
+        .bind(byte_size)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        touch_device(&mut tx, &user.id, &device_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(err) = db_result {
+        let _ = fs::remove_file(&path);
+        return Err(err);
+    }
 
     if !evicted.is_empty() {
         remove_evicted_blobs(&state.blob_dir, state.r2.as_deref(), &user.id, &evicted).await;

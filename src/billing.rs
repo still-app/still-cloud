@@ -530,7 +530,7 @@ fn verify_signature(secret: &[u8], header: &str, body: &[u8], now: i64) -> bool 
     let Ok(seconds) = timestamp.parse::<i64>() else {
         return false;
     };
-    if now.abs_diff(seconds) > 5 {
+    if now.abs_diff(seconds) > 300 {
         return false;
     }
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key length");
@@ -616,16 +616,23 @@ pub(crate) async fn status(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
 ) -> Result<Json<Value>, ApiError> {
-    checkout_attempts::schedule(&state.db, &user.id)
-        .await
-        .map_err(|error| {
-            warn!(%error,"Paddle status reconciliation failed");
-            ApiError::BillingUnavailable
-        })?;
+    if state.paddle.is_some() {
+        checkout_attempts::schedule(&state.db, &user.id)
+            .await
+            .map_err(|error| {
+                warn!(%error, "Paddle status reconciliation failed");
+                ApiError::BillingUnavailable
+            })?;
+    }
     let customer = management_customer(&state.db, &user.id).await?;
     let creem_customer = crate::billing_creem::latest_customer_id(&state.db, &user.id).await?;
-    let active_sub = query_scalar::<Postgres, bool>("SELECT EXISTS(SELECT 1 FROM billing_subscriptions WHERE user_id=$1 AND status IN ('active','trialing') AND valid_until>now())")
-        .bind(&user.id).fetch_one(&state.db).await?;
+    let active_sub = query_scalar::<Postgres, bool>(
+        "SELECT EXISTS(SELECT 1 FROM billing_subscriptions \
+         WHERE user_id=$1 AND eligible=true AND status IN ('active','trialing') AND valid_until>now())",
+    )
+    .bind(&user.id)
+    .fetch_one(&state.db)
+    .await?;
     let active_paddle_lifetime = adjustments::has_active_one_time_pool(&state.db, &user.id).await?;
     let active_creem_lifetime =
         crate::billing_creem::has_active_lifetime(&state.db, &user.id).await?;
@@ -666,7 +673,9 @@ pub(crate) async fn prepare_account_deletion(
     user_id: &str,
 ) -> Result<(), ApiError> {
     let pending = query_scalar::<Postgres, bool>(
-        "SELECT EXISTS(SELECT 1 FROM billing_checkouts WHERE user_id=$1 AND phase='pending')",
+        "SELECT EXISTS(SELECT 1 FROM billing_checkouts WHERE user_id=$1 AND phase='pending') \
+         OR EXISTS(SELECT 1 FROM creem_checkouts WHERE user_id=$1 AND status='open' \
+                   AND created_at > now() - interval '30 minutes')",
     )
     .bind(user_id)
     .fetch_one(&mut **tx)
@@ -827,13 +836,13 @@ mod tests {
             b"endpoint-secret",
             &header,
             body,
-            1700000005
+            1700000300
         ));
         assert!(!verify_signature(
             b"endpoint-secret",
             &header,
             body,
-            1700000006
+            1700000301
         ));
         assert!(!verify_signature(
             b"endpoint-secret",

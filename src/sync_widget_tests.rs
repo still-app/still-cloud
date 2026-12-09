@@ -426,6 +426,111 @@ async fn migration_010_entities_device_limits_maintenance_and_zero_quota_fail_fa
         Err(crate::ApiError::DeviceLimitReached(_))
     ));
 
+    // Revoking dev-3 blocks non-interactive upsert, but interactive reactivate=true clears revoked_at
+    // and reuses the same device row (still enforcing the active-device quota).
+    crate::routes::revoke_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-3".into()),
+    )
+    .await
+    .unwrap();
+    let blocked_reupsert = crate::routes::upsert_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-3".into()),
+        Json(
+            serde_json::from_value(json!({
+                "name": "Device 3", "platform": "windows", "clientVersion": "0.1.5"
+            }))
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert!(matches!(
+        blocked_reupsert,
+        Err(crate::ApiError::Forbidden(_))
+    ));
+
+    let reactivated = crate::routes::upsert_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-3".into()),
+        Json(
+            serde_json::from_value(json!({
+                "name": "Device 3", "platform": "windows", "clientVersion": "0.1.5", "reactivate": true
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap()
+    .0;
+    let devices_after_reactivate =
+        crate::routes::list_devices(State(state.clone()), Extension(user.clone()))
+            .await
+            .unwrap()
+            .0;
+    assert_eq!(devices_after_reactivate.len(), 3);
+    assert!(serde_json::to_value(&reactivated).unwrap()["revokedAt"].is_null());
+
+    crate::routes::revoke_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-3".into()),
+    )
+    .await
+    .unwrap();
+    let _ = crate::routes::upsert_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-4".into()),
+        Json(
+            serde_json::from_value(json!({
+                "name": "Device 4", "platform": "windows", "clientVersion": "0.1.5"
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let full_reactivate = crate::routes::upsert_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-3".into()),
+        Json(
+            serde_json::from_value(json!({
+                "name": "Device 3", "platform": "windows", "clientVersion": "0.1.5", "reactivate": true
+            }))
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert!(matches!(
+        full_reactivate,
+        Err(crate::ApiError::DeviceLimitReached(_))
+    ));
+    crate::routes::revoke_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-4".into()),
+    )
+    .await
+    .unwrap();
+    let _ = crate::routes::upsert_device(
+        State(state.clone()),
+        Extension(user.clone()),
+        axum::extract::Path("dev-3".into()),
+        Json(
+            serde_json::from_value(json!({
+                "name": "Device 3", "platform": "windows", "clientVersion": "0.1.5", "reactivate": true
+            }))
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+
     // Upgrade entitlement to active lifetime and test all 6 newly added entity types.
     query("UPDATE entitlements SET plan='lifetime', status='active', features='{\"sync\":true}' WHERE user_id='v10-user'")
         .execute(&pool)

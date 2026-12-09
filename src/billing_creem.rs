@@ -351,11 +351,13 @@ struct CreemWebhookEnvelope {
 
 fn extract_str<'a>(value: &'a Value, paths: &[&[&str]]) -> Option<&'a str> {
     for path in paths {
-        let mut cursor = value;
-        for key in *path {
-            cursor = cursor.get(*key)?;
-        }
-        if let Some(s) = cursor.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = path
+            .iter()
+            .try_fold(value, |cursor, key| cursor.get(*key))
+            .and_then(|leaf| leaf.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return Some(s);
         }
     }
@@ -800,5 +802,24 @@ mod tests {
             .bind(&uid)
             .execute(&pool)
             .await;
+    }
+
+    #[test]
+    fn extract_str_advances_across_missing_candidate_paths() {
+        let payload = json!({
+            "id": "ref_1",
+            "order_id": "ord_fallback_999"
+        });
+        let found = extract_str(
+            &payload,
+            &[
+                &["order", "id"],
+                &["order_id"],
+                &["transaction", "order"],
+                &["transaction", "id"],
+                &["transaction_id"],
+            ],
+        );
+        assert_eq!(found, Some("ord_fallback_999"));
     }
 }

@@ -216,8 +216,9 @@ pub(crate) async fn publish_event(
         let mut candidate_shas = HashSet::new();
         for superseded in superseded_rows {
             let payload: Value = superseded.get("payload");
-            candidate_shas
-                .extend(crate::wallpaper_sync_blobs::extract_payload_blob_shas(&payload));
+            candidate_shas.extend(crate::wallpaper_sync_blobs::extract_payload_blob_shas(
+                &payload,
+            ));
         }
         if !candidate_shas.is_empty() {
             let sha_list: Vec<String> = candidate_shas.into_iter().collect();

@@ -52,7 +52,10 @@ pub(crate) async fn run_migrations(db: &PgPool) -> Result<()> {
             include_str!("../migrations/012_ephemeral_blob_relay.sql"),
         ),
         (13, include_str!("../migrations/013_billing_creem.sql")),
-        (14, include_str!("../migrations/014_device_p2p_endpoints.sql")),
+        (
+            14,
+            include_str!("../migrations/014_device_p2p_endpoints.sql"),
+        ),
     ] {
         let applied = query_scalar::<Postgres, bool>(
             "SELECT EXISTS(SELECT 1 FROM still_cloud_schema WHERE version = $1)",
